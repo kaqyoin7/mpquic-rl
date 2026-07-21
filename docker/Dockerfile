@@ -4,6 +4,9 @@ ENV GOLANG_VERSION 1.16.5
 RUN curl -LO https://dl.google.com/go/go${GOLANG_VERSION}.linux-amd64.tar.gz && tar -C /usr/local -xzf go${GOLANG_VERSION}.linux-amd64.tar.gz
 ENV PATH=$PATH:/usr/local/go/bin
 
+ENV GOPROXY=https://goproxy.cn,direct
+ENV GOSUMDB=off
+
 WORKDIR /app
 COPY ./MAppLE/caddy ./MAppLE/caddy
 COPY ./gold gold
@@ -23,7 +26,11 @@ COPY ./MAppLE/dash/source.url /app/source.url
 RUN wget $(cat /app/source.url) -O $SRC
 
 COPY ./MAppLE/dash/prepare_video.sh /app/prepare_video.sh
-RUN /app/prepare_video.sh 1
+# Generate 300 one-second DASH chunks, matching the paper's learning window.
+# Override this at build time with --build-arg DASH_STREAM_LOOP=<count> when
+# using a different source clip duration.
+ARG DASH_STREAM_LOOP=9
+RUN /app/prepare_video.sh 1 ${DASH_STREAM_LOOP}
 
 FROM ubuntu:bionic
 USER root
@@ -53,7 +60,7 @@ RUN rm -rf /usr/local/bin/mn /usr/local/bin/mnexec \
        python3 \
     && update-rc.d openvswitch-switch defaults
 COPY docker/requirements.txt requirements.txt
-RUN pip install --upgrade pip setuptools && pip install -r requirements.txt
+RUN pip install --upgrade pip setuptools && pip install --no-build-isolation -r requirements.txt
 WORKDIR /var/www
 COPY docker/www/* /var/www
 # Set the locale

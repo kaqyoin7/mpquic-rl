@@ -1,7 +1,8 @@
 services:
   mininet:
-    build:
-      dockerfile: docker/Dockerfile
+    # build:
+    #   dockerfile: docker/Dockerfile
+    image: mpquic-rl-mininet:latest
     container_name: mininet
     privileged: true
     cap_add:
