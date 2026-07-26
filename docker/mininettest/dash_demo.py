@@ -6,12 +6,16 @@ from basicTopo import setup_environment
 
 SERVER_CMD = "cd /dash && /build/caddy_custom -quic -mp -fec --fecConfig win-xor"
 SCH = "-scheduler %s"
-ARGS = "-bind :6121 -www /var/www/"
-END = "> /logs/server.logs 2>&1"
 
-BASIC_DELAY = 10
+# The paper evaluates a 300 second video. Leave enough room for startup and
+# cleanup while still detecting a genuinely stuck client.
+PLAYBACK_TIMEOUT_MS = 360000
 
-CLIENT_CMD = "cd /logs && python3 /astream/dash_client.py -q -mp -m https://10.0.0.20:4242/manifest.mpd -s rtt > /logs/client.logs 2>&1"
+CLIENT_CMD = (
+    "cd /logs && python3 /astream/dash_client.py -q -mp "
+    "-m https://10.0.0.20:4242/manifest.mpd -s rtt "
+    "> /logs/client_{scheduler}.logs 2>&1"
+)
 
 TCP_SERVER_CMD = "cd /var/www && python -m SimpleHTTPServer 80 &"
 TCP_CLIENT_CMD = "curl -s -o /dev/null 10.0.0.20/demo &"
@@ -23,7 +27,7 @@ def setup():
     return net
 
 
-def exec_test(server_cmd, tcp_traffic):
+def exec_test(server_cmd, scheduler, tcp_traffic):
     network = setup()
 
     s1 = network.get("s1")
@@ -41,39 +45,44 @@ def exec_test(server_cmd, tcp_traffic):
 
     start = time.time()
     server_pcap = server.popen(
-        'tcpdump -w /logs/h1_dump.pcap',
+        'tcpdump -w /logs/h1_dump_{0}.pcap'.format(scheduler),
         stdout=sys.stdout,
         stderr=sys.stderr
     )
 
-    client.sendCmd(CLIENT_CMD)
-    # Timeout of 20 seconds for detecting crashing tests
-    output = client.monitor(timeoutms=20000)
+    # The DASH-aware RL scheduler runs at the Caddy sender. The proxy on the
+    # client does not receive chunk-manager state, so keep its tiny request and
+    # ACK traffic on the stable RTT scheduler.
+    client.sendCmd(CLIENT_CMD.format(scheduler=scheduler))
+    output = client.monitor(timeoutms=PLAYBACK_TIMEOUT_MS)
 
     # Check for timeout
     if client.waiting:
-        delta = 20
+        delta = PLAYBACK_TIMEOUT_MS / 1000
         client.sendInt()
         client.waiting = False
-        server_pcap.terminate()
-
-        network.stop()
-        time.sleep(1)
-        network.cleanup()
     else:
         # TODO: Check for errors here?? How??
         delta = time.time() - start
+
+    # tcpdump is a separate process and is not stopped by server.sendInt().
+    # Explicitly ending it closes the per-run PCAP and prevents a later run
+    # from inheriting a stale capture process.
+    server_pcap.terminate()
+    server_pcap.wait()
 
     server.sendInt()
 
     server.monitor()
     server.waiting = False
+    network.stop()
 
 
 def do_training(sch, tcp_b):
-    server_cmd = " ".join([SERVER_CMD, SCH % sch, END])
+    server_log = "> /logs/server_{0}.logs 2>&1".format(sch)
+    server_cmd = " ".join([SERVER_CMD, SCH % sch, server_log])
 
-    exec_test(server_cmd, tcp_b)
+    exec_test(server_cmd, sch, tcp_b)
 
 
 if __name__ == '__main__':

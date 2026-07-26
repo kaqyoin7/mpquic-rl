@@ -29,9 +29,12 @@ const StateShapeSession int = 4
 const StateShape int = StateShapeInPath * 2 + StateShapeSession
 
 var Hyperparameters = &deepq.Hyperparameters{
-	Epsilon:           common.NewDecaySchedule(0.998, 1, 0.00),
+	// Keep the paper's exploration schedule. Epsilon is advanced once per
+	// scheduling action by the DeepQ agent, rather than once per background
+	// learning pass.
+	Epsilon:           common.NewDecaySchedule(0.997, 1, 0.00),
 	Gamma:             0.5,
-	UpdateTargetSteps: 100,
+	UpdateTargetSteps: 50,
 	BufferSize:        10e6,
 }
 

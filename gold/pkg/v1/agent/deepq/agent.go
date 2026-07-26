@@ -188,8 +188,6 @@ func (a *Agent) Learn() error {
 	if err != nil {
 		return err
 	}
-	a.epsilon = a.Epsilon.Value()
-
 	err = a.updateTarget()
 	if err != nil {
 		return err
@@ -221,6 +219,10 @@ func (a *Agent) updateTarget() error {
 func (a *Agent) Action(state *tensor.Dense) (action int, err error) {
 	a.steps++
 	a.Tracker.TrackValue("epsilon", a.epsilon)
+	// Exploration is a property of a scheduling decision. Advancing epsilon in
+	// Learn made its decay depend on the background goroutine frequency rather
+	// than on the number of actions taken.
+	defer func() { a.epsilon = a.Epsilon.Value() }()
 	if num.RandF32(0.0, 1.0) < a.epsilon + a.AddEpsilon {
 		// explore
 		action = rand.Intn(a.ActionShape[1])

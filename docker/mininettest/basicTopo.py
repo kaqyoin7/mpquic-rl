@@ -1,3 +1,5 @@
+import os
+
 from mininet.topo import Topo
 from mininet.cli import CLI
 from mininet.net import Mininet
@@ -15,8 +17,18 @@ def setup_environment():
     client.setIP("10.0.0.2", intf="client-eth1")
 
     client.cmd("./scripts/routing.bash")
-    client.cmd("./scripts/tc_client.bash")
-    s1.cmd("./scripts/tc_s1.bash")
+
+    profile = os.environ.get("MPQUIC_TOPOLOGY", "default")
+    if profile == "default":
+        client.cmd("./scripts/tc_client.bash")
+        s1.cmd("./scripts/tc_s1.bash")
+    elif profile == "paper-static":
+        # Section 5.2 of the paper: a 20 Mbps / 5 ms path and a
+        # 15 Mbps / 77 ms path, without packet loss.
+        client.cmd("./scripts/tc_paper_static_client.bash")
+        s1.cmd("./scripts/tc_paper_static_s1.bash")
+    else:
+        raise ValueError("unknown MPQUIC_TOPOLOGY profile: %s" % profile)
 
     return net
 

@@ -59,6 +59,38 @@ You can proceed with the test using the command below.
 docker exec -it mininet python dash_demo.py --scheduler rl
 ```
 
+### RL Reproduction Profile
+
+The Docker image now generates a 300-second DASH video with 300 one-second
+chunks. This matches the online-learning window used by the paper: its RL
+results improve after 150 seconds, so the former 150-second video ended before
+the learned-policy period could be measured.
+
+The image must be rebuilt after this change. If `docker-compose.yaml` uses the
+local `mpquic-rl-mininet:latest` image instead of a `build:` section, build it
+explicitly before recreating the container:
+
+```bash
+docker build -t mpquic-rl-mininet:latest -f docker/Dockerfile .
+docker compose up -d --force-recreate
+```
+
+`dash_demo.py` now writes one PCAP and one client/server log per scheduler:
+`h1_dump_rl.pcap`, `client_rl.logs`, and `server_rl.logs`, for example. The
+RL scheduler runs on the Caddy sender, where DASH chunk-manager state is
+available. The client proxy intentionally remains on `rtt` for request and ACK
+traffic; therefore the AStream JSON `scheduler` field describes the client
+proxy and is not the server-side scheduler under test.
+
+To use the static two-path profile from Section 5.2 of the paper (20 Mbps /
+5 ms and 15 Mbps / 77 ms, without loss), select it explicitly. The default
+topology remains unchanged.
+
+```bash
+docker exec -e MPQUIC_TOPOLOGY=paper-static -it mininet \
+  python dash_demo.py --scheduler rl
+```
+
 **Available Scheduler Options**
 - rtt
 - ecf
