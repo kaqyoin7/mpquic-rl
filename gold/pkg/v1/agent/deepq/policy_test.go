@@ -24,7 +24,13 @@ func TestPolicy(t *testing.T) {
 	require.NoError(t, err)
 
 	base := agentv1.NewBase("test")
-	m, err := MakePolicy("test", DefaultPolicyConfig, base, env)
+	m, err := MakePolicy(
+		"test",
+		DefaultPolicyConfig,
+		base,
+		[]int{1, env.ObservationSpaceShape()[0]},
+		[]int{1, envv1.PotentialsShape(env.ActionSpace)[0]},
+	)
 	require.NoError(t, err)
 
 	xShape1 := env.ObservationSpaceShape()[0]

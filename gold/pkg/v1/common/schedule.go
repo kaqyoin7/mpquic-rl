@@ -11,6 +11,14 @@ type Schedule interface {
 	Initial() float32
 }
 
+// MutableSchedule can restore a previously saved schedule value.
+// Schedules that do not implement it can still be used by an agent, but their
+// internal progression cannot be resumed from a checkpoint.
+type MutableSchedule interface {
+	Schedule
+	SetCurrent(float32)
+}
+
 // ConstantSchedule just returns a constant value.
 type ConstantSchedule struct {
 	value float32
@@ -32,6 +40,9 @@ func (c *ConstantSchedule) Value() float32 {
 func (c *ConstantSchedule) Initial() float32 {
 	return c.value
 }
+
+// SetCurrent implements MutableSchedule. A constant schedule is unchanged.
+func (c *ConstantSchedule) SetCurrent(value float32) {}
 
 // LinearSchedule returns values on a linear means.
 type LinearSchedule struct {
@@ -107,6 +118,11 @@ func (d *DecaySchedule) Value() float32 {
 // Initial value for the schedule.
 func (d *DecaySchedule) Initial() float32 {
 	return float32(d.initialValue)
+}
+
+// SetCurrent restores the value used by the next scheduling action.
+func (d *DecaySchedule) SetCurrent(value float32) {
+	d.currentValue = math.Max(d.minValue, float64(value))
 }
 
 // DecayScheduleOpt is an option for a decay schedule.

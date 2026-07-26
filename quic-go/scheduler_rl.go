@@ -1,32 +1,34 @@
 package quic
 
 import (
-	"time"
+	"os"
 	"runtime"
-	
+	"time"
+
+	"github.com/gammazero/deque"
 	"github.com/lucas-clemente/quic-go/internal/protocol"
-    "github.com/gammazero/deque"
 	"gorgonia.org/tensor"
 
-	"github.com/aunum/goro/pkg/v1/layer"
-	"github.com/aunum/gold/pkg/v1/agent/deepq"
-	"github.com/aunum/gold/pkg/v1/common/require"
-	"github.com/aunum/gold/pkg/v1/common"
-	envv1 "github.com/aunum/gold/pkg/v1/env"
 	agentv1 "github.com/aunum/gold/pkg/v1/agent"
+	"github.com/aunum/gold/pkg/v1/agent/deepq"
+	"github.com/aunum/gold/pkg/v1/common"
+	"github.com/aunum/gold/pkg/v1/common/require"
+	envv1 "github.com/aunum/gold/pkg/v1/env"
+	"github.com/aunum/goro/pkg/v1/layer"
 	modelv1 "github.com/aunum/goro/pkg/v1/model"
 
 	goldlog "github.com/aunum/log"
-	"github.com/lucas-clemente/quic-go/internal/wire"
-	"github.com/lucas-clemente/quic-go/internal/utils"
 	"github.com/lucas-clemente/quic-go/ackhandler"
+	"github.com/lucas-clemente/quic-go/internal/utils"
+	"github.com/lucas-clemente/quic-go/internal/wire"
 
 	"github.com/aunum/gold/pkg/v1/common/num"
 	g "gorgonia.org/gorgonia"
 )
+
 const StateShapeInPath int = 3
 const StateShapeSession int = 4
-const StateShape int = StateShapeInPath * 2 + StateShapeSession
+const StateShape int = StateShapeInPath*2 + StateShapeSession
 
 var Hyperparameters = &deepq.Hyperparameters{
 	// Keep the paper's exploration schedule. Epsilon is advanced once per
@@ -62,8 +64,8 @@ var DefaultAgentConfig = &deepq.AgentConfig{
 	Hyperparameters: Hyperparameters,
 	PolicyConfig:    DefaultPolicyConfig,
 	Base:            agentv1.NewBase("DeepQ"),
-	StateShape:		 []int{1, StateShape},
-	ActionShape:	 []int{1, 7},
+	StateShape:      []int{1, StateShape},
+	ActionShape:     []int{1, 7},
 }
 
 type RLMemory struct {
@@ -72,7 +74,7 @@ type RLMemory struct {
 
 type RLEvent struct {
 	// Action that was taken.
-	PathID protocol.PathID
+	PathID       protocol.PathID
 	PacketNumber protocol.PacketNumber
 
 	// State by which the action was taken.
@@ -84,8 +86,8 @@ type RLEvent struct {
 	DataLen protocol.ByteCount
 
 	MaxOffset protocol.ByteCount
-	Offset protocol.ByteCount
-	Size protocol.ByteCount
+	Offset    protocol.ByteCount
+	Size      protocol.ByteCount
 
 	SendTime time.Time
 }
@@ -99,12 +101,12 @@ func RLNewMemory() *RLMemory {
 // NewEvent returns a new event
 func RLNewEvent(pathID protocol.PathID, packetnumber protocol.PacketNumber, state *tensor.Dense) *RLEvent {
 	return &RLEvent{
-		PathID:  pathID,
+		PathID:        pathID,
 		PacketNumber:  packetnumber,
-		State:   state,
+		State:         state,
 		SegmentNumber: -1,
-		DataLen: 0,
-		SendTime: time.Now(),
+		DataLen:       0,
+		SendTime:      time.Now(),
 	}
 }
 func SetupThreadRL() {
@@ -121,51 +123,77 @@ func SetupThreadRL() {
 	}
 }
 
+var agent *deepq.Agent
+var last_action int = 0
+var last_scheduling_time time.Time = time.Now()
+var last_state *tensor.Dense
+var last_chunk int = -1
+var rlCheckpointPath string
+var rlLastCheckpointChunk = -1
 
-var agent *deepq.Agent;
-var last_action int = 0;
-var last_scheduling_time time.Time = time.Now();
-var last_state *tensor.Dense;
-var last_chunk int = -1;
+func saveRLCheckpoint(chunk int) {
+	if rlCheckpointPath == "" || chunk < 0 || chunk == rlLastCheckpointChunk || chunk%10 != 0 {
+		return
+	}
+	if err := agent.SaveCheckpoint(rlCheckpointPath); err != nil {
+		goldlog.Errorf("RL checkpoint save failed: %v", err)
+		return
+	}
+	rlLastCheckpointChunk = chunk
+	goldlog.Infof("RL checkpoint saved after chunk %d: %s", chunk, rlCheckpointPath)
+}
+
 func SetupRL() {
 	runtime.GOMAXPROCS(4)
 	newagent, err := deepq.NewAgent(DefaultAgentConfig)
-	agent = newagent
 	require.NoError(err)
+	agent = newagent
+	rlCheckpointPath = os.Getenv("MPQUIC_RL_CHECKPOINT")
+	if rlCheckpointPath != "" {
+		if err := agent.LoadCheckpoint(rlCheckpointPath); err != nil {
+			if !os.IsNotExist(err) {
+				goldlog.Errorf("RL checkpoint load failed, using cold start: %v", err)
+			} else {
+				goldlog.Infof("RL checkpoint not found, using cold start: %s", rlCheckpointPath)
+			}
+		} else {
+			goldlog.Infof("RL checkpoint loaded: %s", rlCheckpointPath)
+		}
+	}
 	go SetupThreadRL()
 	goldlog.Infof("쓰레드 실행 명령")
 }
 
 func (sch *scheduler) receivedACKForRL(s *session, ackFrame *wire.AckFrame) {
-	var pathID = ackFrame.PathID;
-	
+	var pathID = ackFrame.PathID
+
 	// var largetstack = ackFrame.LargestAcked
 	// var lowestack = ackFrame.LowestAcked
 
 	var ack = ackFrame.LargestAcked
 	// Calculation of ACK number received without loss
-	if (len(ackFrame.AckRanges) > 0) {
+	if len(ackFrame.AckRanges) > 0 {
 		ack = ackFrame.AckRanges[len(ackFrame.AckRanges)-1].Last
 	}
 
 	// If this value is empty, the reinforcement learning scheduler has not been used.
 	// Todo: Add code to check which scheduler is being used
-	if (sch.rlmemories[pathID] == nil) {
+	if sch.rlmemories[pathID] == nil {
 		return
 	}
 
 	//goldlog.Infof("	수신 [%d] [계산:%d] %d - %d %d", pathID, ack, lowestack, largetstack, ackFrame.AckRanges)
 
-	// Repeat for all saved reinforcement learning events	
+	// Repeat for all saved reinforcement learning events
 	for {
 		// If there are no more items
-		if (sch.rlmemories[pathID].Len() == 0) {
-			break;
+		if sch.rlmemories[pathID].Len() == 0 {
+			break
 		}
 
 		var FrontData = sch.rlmemories[pathID].Front().(*RLEvent)
-		if (FrontData.PacketNumber > ack) {
-			break;
+		if FrontData.PacketNumber > ack {
+			break
 		}
 
 		// Pop data
@@ -176,7 +204,7 @@ func (sch *scheduler) receivedACKForRL(s *session, ackFrame *wire.AckFrame) {
 		// Add datalen to received chunk size
 		chunk_finished, bytes, duration := GetChunkManager().receivePacket(s, FrontData)
 
-		if (chunk_finished) {
+		if chunk_finished {
 			rtt := time.Since(FrontData.SendTime) / 2
 
 			goldlog.Infof("[청크 마무리 단계1] %s - %s - %s", duration, rtt, ackFrame.DelayTime)
@@ -187,8 +215,6 @@ func (sch *scheduler) receivedACKForRL(s *session, ackFrame *wire.AckFrame) {
 			// Eliminates the effect of artificial ACK delay on the client
 			duration -= ackFrame.DelayTime
 			goldlog.Infof("[청크 마무리 단계2] %s %s", duration, bytes)
-			
-
 
 			// Reward
 			var outcome *envv1.Outcome = new(envv1.Outcome)
@@ -196,10 +222,10 @@ func (sch *scheduler) receivedACKForRL(s *session, ackFrame *wire.AckFrame) {
 
 			// The state changed due to the action must be entered
 			outcome.Observation = sch.getRLState(s, FrontData.SegmentNumber)
-			
-			outcome.Reward = 100 + (float32(1000) - float32(duration.Milliseconds()) )  * float32(bytes) / 1000000.0
+
+			outcome.Reward = 100 + (float32(1000)-float32(duration.Milliseconds()))*float32(bytes)/1000000.0
 			// outcome.Reward *= 1.5
-			if (outcome.Reward < 0) {
+			if outcome.Reward < 0 {
 				outcome.Reward = 0
 			}
 			outcome.Done = true
@@ -207,37 +233,38 @@ func (sch *scheduler) receivedACKForRL(s *session, ackFrame *wire.AckFrame) {
 			// Store event to replay buffer
 			event := deepq.NewEvent(last_state, outcome.Action, outcome)
 			agent.Remember(event)
+			saveRLCheckpoint(FrontData.SegmentNumber)
 			goldlog.Infof("[청크 마무리] 기존 액션 %d 결과 %f 스테이트 %d -> %d", last_action, outcome.Reward, last_state, outcome.Observation)
 		}
 	}
 }
 
 func (sch *scheduler) getRLState(s *session, segmentNumber int) (state *tensor.Dense) {
-	var features [StateShape]float32;
+	var features [StateShape]float32
 	i := 0
 	for _, pth := range s.paths {
-		if (pth.pathID == protocol.InitialPathID) { 
-			continue;
+		if pth.pathID == protocol.InitialPathID {
+			continue
 		}
-		
+
 		// Only two paths are used except for the initial path
-		if (pth.pathID == 2) {
-			continue;
+		if pth.pathID == 2 {
+			continue
 		}
-		if (pth.pathID == 1) {
+		if pth.pathID == 1 {
 			i = 1
 		}
-		if (pth.pathID == 3) {
+		if pth.pathID == 3 {
 			i = 2
 		}
-		
+
 		// Feature extraction of path
 		rtt := float32(pth.rttStats.SmoothedRTT().Milliseconds())
-		cwnd :=  float32(pth.sentPacketHandler.GetCongestionWindow())
+		cwnd := float32(pth.sentPacketHandler.GetCongestionWindow())
 		inflight := float32(pth.sentPacketHandler.GetBytesInFlight())
-		features[(i-1)*StateShapeInPath+0] = rtt / 100;
-		features[(i-1)*StateShapeInPath+1] = cwnd / 100000;
-		features[(i-1)*StateShapeInPath+2] = inflight / 100000;
+		features[(i-1)*StateShapeInPath+0] = rtt / 100
+		features[(i-1)*StateShapeInPath+1] = cwnd / 100000
+		features[(i-1)*StateShapeInPath+2] = inflight / 100000
 	}
 	sid := getHTTPStreamID(s)
 	// Set state vactor
@@ -245,14 +272,14 @@ func (sch *scheduler) getRLState(s *session, segmentNumber int) (state *tensor.D
 	cm := GetChunkManager()
 	f, _ := s.flowControlManager.SendWindowSize(sid)
 	state = tensor.New(
-		tensor.WithShape(agent.StateShape...), 
+		tensor.WithShape(agent.StateShape...),
 		tensor.WithBacking([]float32{
-			features[0], 
-			features[1], 
-			features[2], 
-			features[3], 
-			features[4], 
-			features[5], 
+			features[0],
+			features[1],
+			features[2],
+			features[3],
+			features[4],
+			features[5],
 			float32(f) / 100000,
 			float32(cm.remainBytesByServer(segmentNumber)) / 100000,
 			float32(cm.remainBytesByClient(segmentNumber)) / 100000,
@@ -265,7 +292,7 @@ func (sch *scheduler) getRLState(s *session, segmentNumber int) (state *tensor.D
 
 func (sch *scheduler) storeStateAction(s *session, pathID protocol.PathID, pkt *ackhandler.Packet) {
 	var packetNumber protocol.PacketNumber = pkt.PacketNumber
-	if (sch.rlmemories[pathID] == nil) {
+	if sch.rlmemories[pathID] == nil {
 		sch.rlmemories[pathID] = RLNewMemory()
 	}
 
@@ -281,9 +308,8 @@ func (sch *scheduler) storeStateAction(s *session, pathID protocol.PathID, pkt *
 			cm.sendPacket(f, event) // Update event object
 		}
 	}
-	
-	sch.rlmemories[pathID].PushBack(event)
 
+	sch.rlmemories[pathID].PushBack(event)
 
 	// goldlog.Infof("%s 전송 [%d] %d", time.Now(), pathID, packetNumber)
 }
@@ -291,8 +317,8 @@ func getHTTPStreamID(s *session) protocol.StreamID {
 	var sid protocol.StreamID = protocol.StreamID(0)
 	s.streamsMap.Iterate(func(str *stream) (bool, error) {
 		id := str.StreamID()
-		if (id != 1 && !(str.shouldSendFin() || str.finished())) {
-			if (id != 3) {
+		if id != 1 && !(str.shouldSendFin() || str.finished()) {
+			if id != 3 {
 				sid = id
 			}
 			// return false, nil
@@ -398,16 +424,16 @@ pathLoop:
 			dontsendpacket = false
 		}
 	}
-	if (dontsendpacket == true) {
+	if dontsendpacket == true {
 		return nil
 	}
 	cm := GetChunkManager()
-	if (cm.getExploration()) {
+	if cm.getExploration() {
 		agent.AddEpsilon = 0.1
 	} else {
 		agent.AddEpsilon = 0
 	}
-	if (cm.segmentNumber != last_chunk) {
+	if cm.segmentNumber != last_chunk {
 		// Set state vactor
 		state := sch.getRLState(s, cm.segmentNumber)
 
@@ -421,7 +447,7 @@ pathLoop:
 		last_scheduling_time = time.Now()
 	}
 	etime := time.Since(last_scheduling_time).Milliseconds()
-	if (etime > 50) {
+	if etime > 50 {
 		// Set state vactor
 		state := sch.getRLState(s, cm.segmentNumber)
 
@@ -429,7 +455,7 @@ pathLoop:
 		action, _ := agent.Action(state)
 
 		// Reward
-		if (last_state != nil) {
+		if last_state != nil {
 			var outcome *envv1.Outcome = new(envv1.Outcome)
 			outcome.Action = last_action
 			outcome.Reward = float32(sch.nmBandwidth.getSum())
@@ -441,9 +467,9 @@ pathLoop:
 			var streami int = 0
 			s.streamsMap.Iterate(func(str *stream) (bool, error) {
 				id := str.StreamID()
-				if (id != 1 && !(str.shouldSendFin() || str.finished())) {
+				if id != 1 && !(str.shouldSendFin() || str.finished()) {
 					remain_data += str.lenOfDataForWriting()
-					if (id != 3) {
+					if id != 3 {
 						streami += 1
 					}
 					// return false, nil
@@ -452,7 +478,7 @@ pathLoop:
 			})
 
 			// Store event to replay buffer in sending
-			if (streami >= 1) {
+			if streami >= 1 {
 				event := deepq.NewEvent(last_state, outcome.Action, outcome)
 				agent.Remember(event)
 				// goldlog.Infof("딜레이: %s", time.Since(last_scheduling_time).Milliseconds())
@@ -466,40 +492,40 @@ pathLoop:
 	}
 
 	// initial path
-	if (selectedPathID == protocol.PathID(0)) {
+	if selectedPathID == protocol.PathID(0) {
 		return selectedPath
 	}
 	var split_p1 float32 = 0.0
-	if (last_action == 0) {
+	if last_action == 0 {
 		split_p1 = 0.25
 	}
-	if (last_action == 1) {
+	if last_action == 1 {
 		split_p1 = 0.5
 	}
-	if (last_action == 2) {
+	if last_action == 2 {
 		split_p1 = 0.75
 	}
-	if (last_action == 3) {
-		if (etime < 50 * 0.3) {
+	if last_action == 3 {
+		if etime < 50*0.3 {
 			return selectedPath
 		} else {
 			return s.paths[1]
 		}
 	}
-	if (last_action == 4) {
-		if (etime < 50 * 0.6) {
+	if last_action == 4 {
+		if etime < 50*0.6 {
 			return selectedPath
 		} else {
 			return s.paths[1]
 		}
 	}
-	if (last_action == 5) {
+	if last_action == 5 {
 		return s.paths[1] // only fast
 	}
-	if (last_action == 6) {
+	if last_action == 6 {
 		return selectedPath
 	}
-	if num.RandF32(0.0, 1.0) < split_p1 { 
+	if num.RandF32(0.0, 1.0) < split_p1 {
 		return s.paths[1]
 	} else {
 		return s.paths[3]

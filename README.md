@@ -82,6 +82,28 @@ available. The client proxy intentionally remains on `rtt` for request and ACK
 traffic; therefore the AStream JSON `scheduler` field describes the client
 proxy and is not the server-side scheduler under test.
 
+### RL Checkpoint Experiments
+
+By default, `rl` retains the original cold-start behavior: each new Caddy
+process creates a new network and does not read or write learned state. To
+enable warm-start experiments, set `MPQUIC_RL_CHECKPOINT` to a persistent path.
+The compose configuration already mounts `./docker/output` at `/App/output`,
+so the following command preserves the learned policy between runs:
+
+```bash
+docker compose exec -e MPQUIC_RL_CHECKPOINT=/App/output/rl_checkpoint.json \
+  mininet python dash_demo.py --scheduler rl
+```
+
+The checkpoint stores online-policy weights, the epsilon exploration value,
+and the agent step count; target and prediction networks are rebuilt from the
+restored online policy. It deliberately does not persist the replay buffer,
+which can be very large and is tightly coupled to a single transfer. State is
+loaded at Caddy startup and saved atomically every 10 completed DASH chunks.
+Remove `docker/output/rl_checkpoint.json` to start a fresh warm-start
+experiment, or omit the environment variable for the unmodified cold-start
+baseline.
+
 To use the static two-path profile from Section 5.2 of the paper (20 Mbps /
 5 ms and 15 Mbps / 77 ms, without loss), select it explicitly. The default
 topology remains unchanged.

@@ -2,8 +2,8 @@
 package deepq
 
 import (
-	"sync"
 	"math/rand"
+	"sync"
 
 	"github.com/aunum/gold/pkg/v1/dense"
 	"github.com/aunum/goro/pkg/v1/model"
@@ -33,8 +33,8 @@ type Agent struct {
 	PredictPolicy model.Model
 
 	// Epsilon is the rate at which the agent explores vs exploits.
-	Epsilon common.Schedule
-	AddEpsilon        float32
+	Epsilon    common.Schedule
+	AddEpsilon float32
 
 	epsilon           float32
 	updateTargetSteps int
@@ -42,9 +42,9 @@ type Agent struct {
 	memory            *Memory
 	steps             int
 
-	StateShape        []int
-	ActionShape       []int
-	
+	StateShape  []int
+	ActionShape []int
+
 	lock sync.Mutex
 }
 
@@ -84,9 +84,8 @@ type AgentConfig struct {
 	// PolicyConfig for the agent.
 	PolicyConfig *PolicyConfig
 
-	StateShape []int
+	StateShape  []int
 	ActionShape []int
-
 }
 
 // DefaultAgentConfig is the default config for a dqn agent.
@@ -94,8 +93,8 @@ var DefaultAgentConfig = &AgentConfig{
 	Hyperparameters: DefaultHyperparameters,
 	PolicyConfig:    DefaultPolicyConfig,
 	Base:            agentv1.NewBase("DeepQ"),
-	StateShape:		 []int{1, 4},
-	ActionShape:	 []int{1, 2},
+	StateShape:      []int{1, 4},
+	ActionShape:     []int{1, 2},
 }
 
 // NewAgent returns a new dqn agent.
@@ -118,7 +117,7 @@ func NewAgent(c *AgentConfig) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	
+
 	predictPolicy, err := MakePolicy("predict", c.PolicyConfig, c.Base, c.StateShape, c.ActionShape)
 	if err != nil {
 		return nil, err
@@ -137,13 +136,15 @@ func NewAgent(c *AgentConfig) (*Agent, error) {
 		epsilon:           c.Epsilon.Initial(),
 		updateTargetSteps: c.UpdateTargetSteps,
 		batchSize:         c.PolicyConfig.BatchSize,
-		StateShape:	       c.StateShape,
+		StateShape:        c.StateShape,
 		ActionShape:       c.ActionShape,
 	}, nil
 }
 
 // Learn the agent.
 func (a *Agent) Learn() error {
+	a.lock.Lock()
+	defer a.lock.Unlock()
 	if a.memory.Len() < a.batchSize {
 		return nil
 	}
@@ -205,9 +206,7 @@ func (a *Agent) updateTarget() error {
 			return err
 		}
 
-		a.lock.Lock()
 		err = a.Policy.(*model.Sequential).CloneLearnablesTo(a.PredictPolicy.(*model.Sequential))
-		a.lock.Unlock()
 		if err != nil {
 			return err
 		}
@@ -217,13 +216,15 @@ func (a *Agent) updateTarget() error {
 
 // Action selects the best known action for the given state.
 func (a *Agent) Action(state *tensor.Dense) (action int, err error) {
+	a.lock.Lock()
+	defer a.lock.Unlock()
 	a.steps++
 	a.Tracker.TrackValue("epsilon", a.epsilon)
 	// Exploration is a property of a scheduling decision. Advancing epsilon in
 	// Learn made its decay depend on the background goroutine frequency rather
 	// than on the number of actions taken.
 	defer func() { a.epsilon = a.Epsilon.Value() }()
-	if num.RandF32(0.0, 1.0) < a.epsilon + a.AddEpsilon {
+	if num.RandF32(0.0, 1.0) < a.epsilon+a.AddEpsilon {
 		// explore
 		action = rand.Intn(a.ActionShape[1])
 		log.Infof("Random Action %d", action)
@@ -234,9 +235,7 @@ func (a *Agent) Action(state *tensor.Dense) (action int, err error) {
 }
 
 func (a *Agent) action(state *tensor.Dense) (action int, err error) {
-	a.lock.Lock()
 	prediction, err := a.PredictPolicy.Predict(state)
-	a.lock.Unlock()
 	if err != nil {
 		return
 	}
